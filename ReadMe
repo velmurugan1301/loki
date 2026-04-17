@@ -1,0 +1,148 @@
+# Monitoring Stack Runbook
+Grafana + Prometheus + Loki + Promtail on Kubernetes (AKS)
+
+---
+
+## Files
+
+|           File          |               Purpose                   |
+|          ------         |              ---------                  |
+| `monitoring-values.yaml`| Helm values — single source of truth    |
+| `deploy.sh`             | Deploy or upgrade the full stack        |
+| `fix-loki-dashboard.sh` | Diagnose & fix DS_LOKI dashboard errors |
+
+---
+
+## First-Time Deploy
+
+```bash
+chmod +x deploy.sh
+./deploy.sh
+```
+
+## Upgrade (after editing monitoring-values.yaml)
+
+```bash
+./deploy.sh
+```
+
+---
+
+## Access Grafana
+
+```bash
+# Port-forward
+kubectl port-forward svc/kube-prometheus-stack-grafana 3000:80 -n monitoring
+
+# Open http://localhost:3000
+# Login: admin / admin
+```
+
+---
+
+## Known Issues & Fixes
+
+### 1. Grafana CrashLoopBackOff — "only one datasource can be default"
+
+**Cause:** The `loki-loki-stack` ConfigMap (created by the separate loki Helm release)
+injects a second Loki datasource with `isDefault: true`, conflicting with Prometheus.
+
+**Fix:**
+```bash
+kubectl delete configmap loki-loki-stack -n monitoring
+kubectl delete pod -n monitoring -l app.kubernetes.io/name=grafana
+```
+
+**Permanent fix:** Already handled in `deploy.sh` — it deletes this ConfigMap before every deploy.
+
+---
+
+### 2. Dashboard shows "Datasource ${DS_LOKI} was not found"
+
+**Cause:** Dashboards imported from Grafana.com use `${DS_LOKI}` as a datasource
+variable UID. Grafana must have a datasource registered with `uid: DS_LOKI`.
+
+**Fix A — Already handled:** `monitoring-values.yaml` sets `uid: DS_LOKI` on the
+Loki datasource. Delete the Grafana secret and re-deploy to reset the DB:
+```bash
+kubectl delete secret -n monitoring kube-prometheus-stack-grafana
+./deploy.sh
+```
+
+**Fix B — Fix existing dashboard JSON:**
+1. In Grafana: Dashboard → Settings → JSON Model
+2. Find & replace `${DS_LOKI}` → `DS_LOKI`
+3. Save dashboard
+
+**Fix C — Script:**
+```bash
+./fix-loki-dashboard.sh
+```
+
+---
+
+### 3. Dashboard variables (namespace/stream/container) show red triangles
+
+**Cause:** Loki has no data yet, or wrong datasource selected in variable config.
+
+**Check:**
+```bash
+kubectl port-forward -n monitoring svc/loki 3100:3100 &
+curl http://localhost:3100/loki/api/v1/labels
+```
+
+**Fix:** Ensure Promtail pods are running and check their logs:
+```bash
+kubectl get pods -n monitoring | grep promtail
+kubectl logs -n monitoring <promtail-pod> --tail=50
+```
+
+---
+
+### 4. Grafana 401 Unauthorized inside pod
+
+**Cause:** Old Kubernetes secret has a different password than `adminPassword: admin`.
+
+**Fix:**
+```bash
+kubectl delete secret -n monitoring kube-prometheus-stack-grafana
+./deploy.sh
+```
+
+---
+
+## Verify Everything is Working
+
+```bash
+# All pods should be Running
+kubectl get pods -n monitoring
+
+# Check datasources registered in Grafana
+PASS=$(kubectl get secret -n monitoring kube-prometheus-stack-grafana \
+  -o jsonpath="{.data.admin-password}" | base64 -d)
+POD=$(kubectl get pod -n monitoring -l app.kubernetes.io/name=grafana \
+  -o jsonpath='{.items[0].metadata.name}')
+kubectl exec -n monitoring $POD -c grafana -- \
+  wget -qO- "http://admin:${PASS}@localhost:3000/api/datasources" 2>/dev/null
+
+# Check Loki has labels (means Promtail is shipping logs)
+kubectl port-forward -n monitoring svc/loki 3100:3100 &
+curl http://localhost:3100/loki/api/v1/labels
+```
+
+Expected datasource UIDs:
+- Prometheus → `prometheus`
+- Loki → `DS_LOKI`
+- Alertmanager → `alertmanager`
+
+---
+
+## Architecture
+
+```
+Pods (all namespaces)
+    └── /var/log/pods/
+            └── Promtail (DaemonSet) ──► Loki (StatefulSet) ──► Grafana
+                                                                     │
+Kubernetes metrics ──► Prometheus ──────────────────────────────────┘
+```
