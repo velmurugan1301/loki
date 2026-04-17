@@ -1,0 +1,78 @@
+#################################
+# Alertmanager
+#################################
+alertmanager:
+  enabled: false
+
+#################################
+# Grafana
+#################################
+grafana:
+  enabled: true
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 300m
+      memory: 512Mi
+  adminPassword: admin
+  service:
+    type: ClusterIP
+
+  sidecar:
+    datasources:
+      enabled: true
+      defaultDatasourceEnabled: true  # Prometheus = default
+
+  # Loki datasource with uid=DS_LOKI so imported dashboards work out of the box
+  additionalDataSources:
+    - name: Loki
+      type: loki
+      access: proxy
+      url: http://loki:3100
+      isDefault: false
+      version: 1
+      editable: false
+      uid: DS_LOKI
+
+#################################
+# Prometheus
+#################################
+prometheus:
+  prometheusSpec:
+    retention: 5d
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        cpu: 300m
+        memory: 1Gi
+
+#################################
+# Loki (bundled via kube-prometheus-stack)
+#################################
+loki:
+  enabled: true
+  isDefault: false   # MUST be false — Prometheus is default
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 300m
+      memory: 512Mi
+
+#################################
+# Promtail
+#################################
+promtail:
+  enabled: true
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 300m
+      memory: 256Mi
